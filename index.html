@@ -2,28 +2,28 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>KK Chat</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=3" />
   <script src="https://js.puter.com/v2/" defer></script>
 </head>
 <body data-theme="dark">
   <div class="app-shell">
-    <!-- Header -->
+    <!-- WhatsApp-style Header -->
     <header class="topbar">
       <div class="topbar-left">
         <div class="brand-avatar">KK</div>
         <div class="brand-meta">
           <div class="brand-row">
             <h1>KK Chat</h1>
-            <select id="roomSelect" class="room-select" aria-label="Select chat room">
-              <option value="General"># General</option>
-              <option value="Lounge"># Lounge</option>
-              <option value="Gaming"># Gaming</option>
-              <option value="Study"># Study</option>
+            <select id="roomSelect" class="room-select" aria-label="Select room">
+              <option value="General">General</option>
+              <option value="Lounge">Lounge</option>
+              <option value="Gaming">Gaming</option>
+              <option value="Study">Study</option>
             </select>
           </div>
           <span id="onlineCount" class="online-status">0 online</span>
@@ -31,36 +31,37 @@
       </div>
 
       <div class="top-controls">
-        <button id="toggleSearchBtn" class="icon-btn" aria-label="Search messages" title="Search messages">
+        <button id="toggleSearchBtn" class="icon-btn" aria-label="Search" title="Search">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         </button>
-        <button id="adminPanelBtn" class="icon-btn accent-btn" aria-label="Admin Panel" title="Admin Panel" style="display: none;">
+        <button id="adminPanelBtn" class="icon-btn accent-btn" aria-label="Admin" title="Admin Panel" style="display: none;">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z"/></svg>
         </button>
-        <button id="muteSoundBtn" class="icon-btn" aria-label="Mute sounds" title="Mute sounds">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
-        </button>
-        <button id="puterAuthBtn" class="icon-btn" aria-label="Connect Puter AI" title="Connect Puter AI">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a4 4 0 0 0-4 4v1a3 3 0 0 0-2 5.24V15a4 4 0 0 0 4 4h4a4 4 0 0 0 4-4v-1.76A3 3 0 0 0 16 8V7a4 4 0 0 0-4-4z"/><path d="M9 12h.01M15 12h.01"/></svg>
-        </button>
-        <button id="toggleThemeBtn" class="icon-btn" aria-label="Toggle theme" title="Toggle theme">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-        </button>
+        <div class="menu-wrap">
+          <button id="moreMenuBtn" class="icon-btn" aria-label="More options" title="More">
+            <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>
+          </button>
+          <div id="moreMenu" class="dropdown-menu" style="display: none;">
+            <button id="muteSoundBtn" type="button">🔊 Sound: On</button>
+            <button id="puterAuthBtn" type="button">🧠 Connect Puter AI</button>
+            <button id="toggleThemeBtn" type="button">🌗 Switch Theme</button>
+          </div>
+        </div>
       </div>
     </header>
 
     <!-- Collapsible Search Bar -->
     <div id="searchBarWrap" class="search-bar-wrap" style="display: none;">
-      <input id="searchInput" type="search" placeholder="Search messages in this room..." autocomplete="off" />
+      <input id="searchInput" type="search" placeholder="Search messages..." autocomplete="off" />
       <button id="closeSearchBtn" class="icon-btn small" aria-label="Close search">✕</button>
     </div>
 
-    <!-- Chat Main -->
+    <!-- Chat Area -->
     <main class="chat-wrapper">
       <div id="chatBox" role="log" aria-live="polite"></div>
 
-      <button id="scrollToBottomBtn" class="scroll-bottom-btn" style="display: none;" aria-label="Scroll to bottom" title="Scroll to bottom">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
+      <button id="scrollToBottomBtn" class="scroll-bottom-btn" style="display: none;" aria-label="Scroll to bottom">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6"/></svg>
       </button>
 
       <!-- Typing Indicator -->
@@ -76,62 +77,56 @@
           <span>Recording voice note</span>
           <span id="recordingTimer" class="recording-timer">00:00</span>
         </div>
-        <span class="recording-hint">Tap mic to send</span>
+        <button id="stopRecordBtn" type="button" class="stop-rec-btn">Send</button>
       </div>
 
       <!-- Reply Preview -->
       <div id="replyPreview" class="reply-preview" style="display: none;">
         <div class="reply-preview-bar"></div>
         <div class="reply-preview-text" id="replyPreviewText"></div>
-        <button class="cancel-reply" id="cancelReplyBtn" aria-label="Cancel reply">✕</button>
+        <button class="cancel-reply" id="cancelReplyBtn" type="button" aria-label="Cancel reply">✕</button>
       </div>
 
-      <!-- Formatting & Ghost Toolbar -->
-      <div id="formatToolbar" class="format-toolbar">
-        <div class="fmt-group">
-          <button id="fmtBold" type="button" title="Bold (*text*)"><strong>B</strong></button>
-          <button id="fmtItalic" type="button" title="Italic (_text_)"><em>I</em></button>
-          <button id="fmtStrike" type="button" title="Strikethrough (~text~)"><s>S</s></button>
-          <button id="fmtCode" type="button" title="Code block">&lt;/&gt;</button>
-        </div>
-        <div class="fmt-meta">
-          <label class="ghost-toggle" title="Auto-deletes in 30 seconds">
-            <input type="checkbox" id="ghostModeToggle" />
-            <span class="ghost-pill">Ghost 30s</span>
-          </label>
-          <span id="charCount">0/500</span>
-        </div>
-      </div>
-
-      <!-- Composer -->
+      <!-- WhatsApp-style Bottom Composer -->
       <div id="inputArea" class="input-area">
         <div id="emojiPicker" class="emoji-picker" style="display: none;"></div>
-        <button id="emojiBtn" class="composer-icon" type="button" aria-label="Insert emoji" title="Emoji">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
-        </button>
 
-        <input type="file" id="imageUploadInput" accept="image/*,video/*,.pdf,.doc,.docx,.txt,.zip" style="display: none;" />
-        <button id="uploadImageBtn" class="composer-icon" type="button" aria-label="Attach media or file" title="Attach image, video, or file">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
-        </button>
+        <div class="composer-pill">
+          <button id="emojiBtn" class="pill-btn" type="button" aria-label="Emoji" title="Emoji">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+          </button>
 
-        <input
-          type="text"
-          id="messageInput"
-          placeholder="Message... (use @ai for assistant)"
-          maxlength="500"
-          autocomplete="off"
-        />
+          <input
+            type="text"
+            id="messageInput"
+            placeholder="Message"
+            maxlength="500"
+            autocomplete="off"
+          />
 
-        <button id="recordBtn" class="composer-icon" type="button" aria-label="Record voice note" title="Record voice note (3m auto-delete)">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
-        </button>
+          <button id="ghostBtn" class="pill-btn ghost-btn-icon" type="button" aria-label="Ghost mode 30s" title="Ghost mode (deletes in 30s)">
+            👻
+          </button>
 
-        <button id="sendBtn" class="send-btn" type="button" aria-label="Send message" title="Send">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 2 11 13"/><path d="M22 2 15 22 11 13 2 9 22 2z"/></svg>
+          <input type="file" id="imageUploadInput" accept="image/*,video/*,.pdf,.doc,.docx,.txt,.zip" style="display: none;" />
+          <button id="uploadImageBtn" class="pill-btn" type="button" aria-label="Attach" title="Attach image, video, or file">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+          </button>
+        </div>
+
+        <!-- Smart Action Button: Mic when empty, Send when typing -->
+        <button id="actionBtn" class="fab-btn" type="button" aria-label="Voice note">
+          <svg id="micIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+          <svg id="sendIcon" viewBox="0 0 24 24" fill="currentColor" style="display: none;"><path d="M2.01 21 23 12 2.01 3 2 10l15 2-15 2z"/></svg>
         </button>
       </div>
     </main>
+  </div>
+
+  <!-- Floating Message Action Sheet (opens on bubble tap) -->
+  <div id="msgActionSheet" class="action-sheet" style="display: none;">
+    <div class="sheet-reactions" id="sheetReactions"></div>
+    <div class="sheet-buttons" id="sheetButtons"></div>
   </div>
 
   <!-- Username Modal -->
@@ -139,14 +134,8 @@
     <div class="modal-inner">
       <div class="modal-badge">KK</div>
       <h2>Join KK Chat</h2>
-      <p class="modal-subtitle">Messages auto-delete after 48h. Media &amp; voice notes expire in 3 min.</p>
-      <input
-        id="usernameInput"
-        type="text"
-        placeholder="Display name"
-        maxlength="24"
-        autocomplete="nickname"
-      />
+      <p class="modal-subtitle">Messages expire in 48h · Photos &amp; voice notes in 3m</p>
+      <input id="usernameInput" type="text" placeholder="Your name" maxlength="24" autocomplete="nickname" />
       <button id="setNameBtn" class="primary-btn">Continue</button>
     </div>
   </div>
@@ -155,23 +144,18 @@
   <div id="adminPanel" class="modal" style="display: none;">
     <div class="modal-inner">
       <h2>Admin Controls</h2>
-      <p class="modal-subtitle">Applies to the currently selected room.</p>
-      <input
-        id="announcementInput"
-        type="text"
-        placeholder="Broadcast announcement..."
-        maxlength="140"
-      />
+      <p class="modal-subtitle">Applies to current room</p>
+      <input id="announcementInput" type="text" placeholder="Send announcement..." maxlength="140" />
       <button id="announceBtn" class="primary-btn">Send Announcement</button>
       <div class="admin-grid">
         <button id="exportChatBtn" class="secondary-btn">Export .txt</button>
         <button id="clearAIBtn" class="secondary-btn">Clear AI</button>
       </div>
-      <button id="clearChatBtn" class="danger-btn">Clear Room Messages</button>
+      <button id="clearChatBtn" class="danger-btn">Clear Room</button>
       <button id="closeAdminBtn" class="ghost-btn">Close</button>
     </div>
   </div>
 
-  <script type="module" src="script.js"></script>
+  <script type="module" src="script.js?v=3"></script>
 </body>
 </html>
