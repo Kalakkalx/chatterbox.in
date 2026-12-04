@@ -1,14 +1,3 @@
-// ----------------- Dark Mode Toggle -----------------
-const toggleBtn = document.getElementById("toggleThemeBtn");
-toggleBtn?.addEventListener("click", () => {
-  const currentTheme = document.body.getAttribute("data-theme");
-  document.body.setAttribute(
-    "data-theme",
-    currentTheme === "dark" ? "light" : "dark"
-  );
-});
-
-// ----------------- Firebase Setup -----------------
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.4.0/firebase-app.js";
 import {
   getDatabase,
@@ -25,7 +14,13 @@ import {
   onChildChanged
 } from "https://www.gstatic.com/firebasejs/12.4.0/firebase-database.js";
 
-// paste the keys here //
+// ----------------- Expiry Constants -----------------
+const EXPIRY_MEDIA_MS = 3 * 60 * 1000;       // 3 minutes (images, voice notes, videos)
+const EXPIRY_GHOST_MS = 30 * 1000;           // 30 seconds (ghost messages)
+const EXPIRY_MESSAGE_MS = 48 * 60 * 60 * 1000; // 48 hours (all other messages)
+const MAX_ROOM_MESSAGES = 100;
+
+// ----------------- Firebase Setup -----------------
 const firebaseConfig = {
   apiKey: "AIzaSyBCJI2YgCLUyI0U9ufRfCujRjDDTeP-lNY",
   authDomain: "kalakkal1-d6e19.firebaseapp.com",
@@ -35,17 +30,48 @@ const firebaseConfig = {
   messagingSenderId: "979373423767",
   appId: "1:979373423767:web:52485a1a022670f2b6fdd2",
 };
-// ================== //
 
 const app = initializeApp(firebaseConfig);
 const database = getDatabase(app);
 
-// ----------------- References -----------------
+// ----------------- Helpers -----------------
 let currentRoom = "General";
 const presenceRef = ref(database, "presence");
 let messagesRef = ref(database, "messages");
 let typingRef = ref(database, "typing");
-const getMessagePath = (key) => currentRoom === "General" ? `messages/${key}` : `rooms/${currentRoom}/messages/${key}`;
+
+const getMessagePath = (key) =>
+  currentRoom === "General" ? `messages/${key}` : `rooms/${currentRoom}/messages/${key}`;
+
+const getTypingPath = (safeUser) =>
+  currentRoom === "General" ? `typing/${safeUser}` : `rooms/${currentRoom}/typing/${safeUser}`;
+
+const sanitizeKey = (str) =>
+  String(str || "anon").replace(/[.#$\[\]/]/g, "_").slice(0, 40);
+
+const getSenderColor = (name) => {
+  const palette = ["#38bdf8", "#a78bfa", "#fb7185", "#34d399", "#fbbf24", "#f472b6", "#60a5fa", "#2dd4bf"];
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) hash = name.charCodeAt(i) + ((hash << 5) - hash);
+  return palette[Math.abs(hash) % palette.length];
+};
+
+const formatCountdown = (msRemaining) => {
+  const totalSec = Math.max(0, Math.ceil(msRemaining / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = String(totalSec % 60).padStart(2, "0");
+  return `${mins}:${secs}`;
+};
+
+const computeExpiresAt = (data) => {
+  if (typeof data.expiresAt === "number") return data.expiresAt;
+  const base = data.timestamp || Date.now();
+  if (data.ghost) return base + EXPIRY_GHOST_MS;
+  if (data.type === "image" || data.type === "audio" || data.type === "video") return base + EXPIRY_MEDIA_MS;
+  return base + EXPIRY_MESSAGE_MS;
+};
+
+const hasPuter = () => typeof window.puter !== "undefined" && window.puter?.auth;
 
 // ----------------- DOM Elements -----------------
 const chatBox = document.getElementById("chatBox");
@@ -78,246 +104,312 @@ const exportChatBtn = document.getElementById("exportChatBtn");
 const puterAuthBtn = document.getElementById("puterAuthBtn");
 const roomSelect = document.getElementById("roomSelect");
 const searchInput = document.getElementById("searchInput");
+const toggleSearchBtn = document.getElementById("toggleSearchBtn");
+const searchBarWrap = document.getElementById("searchBarWrap");
+const closeSearchBtn = document.getElementById("closeSearchBtn");
 const recordingOverlay = document.getElementById("recordingOverlay");
 const recordingTimer = document.getElementById("recordingTimer");
 const ghostModeToggle = document.getElementById("ghostModeToggle");
+const charCount = document.getElementById("charCount");
+
+// ----------------- Theme Toggle -----------------
+const savedTheme = localStorage.getItem("kk_theme");
+if (savedTheme) document.body.setAttribute("data-theme", savedTheme);
+
+document.getElementById("toggleThemeBtn")?.addEventListener("click", () => {
+  const next = document.body.getAttribute("data-theme") === "dark" ? "light" : "dark";
+  document.body.setAttribute("data-theme", next);
+  localStorage.setItem("kk_theme", next);
+});
 
 // ----------------- Sounds -----------------
 const joinSound = new Audio("https://actions.google.com/sounds/v1/cartoon/wood_plank_flicks.ogg");
 const adminDing = new Audio("https://actions.google.com/sounds/v1/alarms/beep_short.ogg");
 
-// ----------------- User Setup -----------------
+// ----------------- State -----------------
 let username = null;
+let safeUsername = null;
 let isAdmin = false;
 let onlineUsersBefore = 0;
 let isMuted = false;
 let replyTarget = null;
 
+// Track active messages for unified expiration sweep: key -> { expiresAt, path, badgeEl, isGhost }
+const trackedMessages = new Map();
+
+// ----------------- Global Expiration Sweep (Runs Every 1s) -----------------
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, info] of trackedMessages.entries()) {
+    const remaining = info.expiresAt - now;
+    if (remaining <= 0) {
+      trackedMessages.delete(key);
+      remove(ref(database, info.path)).catch(() => {});
+      document.getElementById(`msg-${key}`)?.remove();
+    } else if (info.badgeEl) {
+      info.badgeEl.textContent = info.isGhost
+        ? `👻 ${formatCountdown(remaining)}`
+        : `⏱ ${formatCountdown(remaining)}`;
+      info.badgeEl.classList.toggle("urgent", remaining <= 15000);
+    }
+  }
+}, 1000);
+
+// ----------------- Mute & Puter Controls -----------------
 muteSoundBtn?.addEventListener("click", () => {
   isMuted = !isMuted;
-  muteSoundBtn.textContent = isMuted ? "🔇" : "🔊";
+  muteSoundBtn.classList.toggle("active", isMuted);
+  muteSoundBtn.title = isMuted ? "Unmute sounds" : "Mute sounds";
 });
 
-// ----------------- Puter Auth -----------------
-if (puter.auth.isSignedIn()) {
-  if (puterAuthBtn) puterAuthBtn.textContent = "🧠✓";
-}
+const syncPuterIcon = () => {
+  if (hasPuter() && puter.auth.isSignedIn()) {
+    puterAuthBtn?.classList.add("active");
+  } else {
+    puterAuthBtn?.classList.remove("active");
+  }
+};
+window.addEventListener("load", syncPuterIcon);
 
 puterAuthBtn?.addEventListener("click", async () => {
+  if (!hasPuter()) return alert("Puter AI SDK is still loading. Try again in a moment.");
   if (puter.auth.isSignedIn()) {
     puter.auth.signOut();
-    if (puterAuthBtn) puterAuthBtn.textContent = "🧠";
+    syncPuterIcon();
   } else {
     try {
       await puter.auth.signIn();
-      if (puterAuthBtn) puterAuthBtn.textContent = "🧠✓";
+      syncPuterIcon();
     } catch (err) {
-      console.error("Auth canceled", err);
+      console.error("Puter auth canceled", err);
     }
   }
 });
 
 // ----------------- Set Username -----------------
-setNameBtn.addEventListener("click", () => {
-  let name = usernameInput.value.trim();
-  if (!name) return alert("Enter a valid name!");
+function joinChat() {
+  const name = usernameInput.value.trim();
+  if (!name) return alert("Enter a valid display name.");
 
   if (name === "MASTER") {
     isAdmin = true;
     username = "ADMIN";
-    adminPanelBtn.style.display = "block";
-    adminPanel.style.display = "flex";
+    adminPanelBtn.style.display = "grid";
   } else {
     username = name;
   }
 
+  safeUsername = sanitizeKey(username);
   usernameModal.style.display = "none";
 
-  if (Notification.permission === "default") {
-    Notification.requestPermission();
+  if ("Notification" in window && Notification.permission === "default") {
+    Notification.requestPermission().catch(() => {});
   }
 
-  // Presence
-  const userStatusRef = ref(database, `presence/${username}`);
-  set(userStatusRef, true);
+  const userStatusRef = ref(database, `presence/${safeUsername}`);
+  set(userStatusRef, { name: username, onlineAt: Date.now() });
   onDisconnect(userStatusRef).remove();
 
-  // System join message
+  const now = Date.now();
   push(messagesRef, {
     type: "system",
-    text: `${username} joined the chat 🚀`,
-    timestamp: Date.now()
+    text: `${username} joined the chat`,
+    timestamp: now,
+    expiresAt: now + EXPIRY_MESSAGE_MS
   });
+
+  input?.focus();
+}
+
+setNameBtn?.addEventListener("click", joinChat);
+usernameInput?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") joinChat();
 });
 
 // ----------------- Typing Indicator -----------------
 let typingTimeout;
 input?.addEventListener("input", () => {
-  if (!username) return;
-  const uRef = ref(database, currentRoom === "General" ? `typing/${username}` : `rooms/${currentRoom}/typing/${username}`);
-  set(uRef, true);
+  if (charCount) charCount.textContent = `${input.value.length}/500`;
+  if (!safeUsername) return;
+
+  const uRef = ref(database, getTypingPath(safeUsername));
+  set(uRef, username);
+  onDisconnect(uRef).remove();
 
   clearTimeout(typingTimeout);
   typingTimeout = setTimeout(() => {
-    set(uRef, false);
+    remove(uRef).catch(() => {});
   }, 1500);
-
-  const charCount = document.getElementById("charCount");
-  if (charCount) charCount.textContent = `${input.value.length}/500`;
 });
 
 // ----------------- Online Counter -----------------
-onValue(presenceRef, snapshot => {
+onValue(presenceRef, (snapshot) => {
   const users = snapshot.val() || {};
   const count = Object.keys(users).length;
-  onlineCount.textContent = `Online: [${count} Users]`;
-  if (count > onlineUsersBefore && onlineUsersBefore !== 0) {
-    if (!isMuted) joinSound.play().catch(() => {});
+  onlineCount.textContent = `${count} online`;
+  if (count > onlineUsersBefore && onlineUsersBefore !== 0 && !isMuted) {
+    joinSound.play().catch(() => {});
   }
   onlineUsersBefore = count;
 });
 
-// ----------------- Scroll To Bottom Helper -----------------
+// ----------------- Scroll Helper -----------------
 chatBox?.addEventListener("scroll", () => {
-  if (chatBox.scrollHeight - chatBox.scrollTop > chatBox.clientHeight + 150) {
-    scrollToBottomBtn.style.display = "flex";
-  } else {
-    scrollToBottomBtn.style.display = "none";
-  }
+  const distanceFromBottom = chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight;
+  scrollToBottomBtn.style.display = distanceFromBottom > 180 ? "flex" : "none";
 });
+
 scrollToBottomBtn?.addEventListener("click", () => {
   chatBox.scrollTop = chatBox.scrollHeight;
 });
 
 // ----------------- Emoji Picker -----------------
 const commonEmojis = ["😀", "😂", "🥰", "😎", "🤔", "😢", "😡", "👍", "👎", "🙏", "🔥", "✨", "🎉", "❤️", "💯", "👀", "🙌", "✅"];
-commonEmojis.forEach(em => {
+commonEmojis.forEach((em) => {
   const span = document.createElement("span");
   span.className = "emoji-item";
   span.textContent = em;
   span.addEventListener("click", () => {
     input.value += em;
+    if (charCount) charCount.textContent = `${input.value.length}/500`;
     input.focus();
     emojiPicker.style.display = "none";
   });
   emojiPicker.appendChild(span);
 });
+
 emojiBtn?.addEventListener("click", (e) => {
   e.stopPropagation();
-  emojiPicker.style.display = emojiPicker.style.display === "none" ? "grid" : "none";
+  emojiPicker.style.display = emojiPicker.style.display === "grid" ? "none" : "grid";
 });
 
-// ----------------- Global Click Listener for UI -----------------
 document.addEventListener("click", (e) => {
-  // Close emoji picker
-  if (emojiPicker && emojiPicker.style.display === "grid" && !emojiPicker.contains(e.target) && e.target !== emojiBtn) {
+  if (emojiPicker?.style.display === "grid" && !emojiPicker.contains(e.target) && !emojiBtn.contains(e.target)) {
     emojiPicker.style.display = "none";
   }
-  
-  // Close reaction pickers
-  if (!e.target.closest('.reaction-btn') && !e.target.closest('.reaction-picker')) {
-    document.querySelectorAll('.reaction-picker').forEach(picker => picker.remove());
+  if (!e.target.closest(".msg-action-btn") && !e.target.closest(".reaction-picker")) {
+    document.querySelectorAll(".reaction-picker").forEach((p) => p.remove());
   }
 });
 
-// ----------------- Toolbar & Search Logic -----------------
+// ----------------- Room Switch & Search -----------------
 roomSelect?.addEventListener("change", (e) => {
+  if (safeUsername) remove(ref(database, getTypingPath(safeUsername))).catch(() => {});
   currentRoom = e.target.value;
   messagesRef = currentRoom === "General" ? ref(database, "messages") : ref(database, `rooms/${currentRoom}/messages`);
   typingRef = currentRoom === "General" ? ref(database, "typing") : ref(database, `rooms/${currentRoom}/typing`);
   chatBox.innerHTML = "";
+  trackedMessages.clear();
   initChatListeners();
 });
 
-searchInput?.addEventListener("input", (e) => {
-  const term = e.target.value.toLowerCase();
-  document.querySelectorAll('.msg').forEach(msg => {
-    msg.style.display = msg.textContent.toLowerCase().includes(term) ? "flex" : "none";
-  });
+toggleSearchBtn?.addEventListener("click", () => {
+  const visible = searchBarWrap.style.display === "flex";
+  searchBarWrap.style.display = visible ? "none" : "flex";
+  if (!visible) searchInput.focus();
+  else {
+    searchInput.value = "";
+    filterMessages("");
+  }
 });
 
+closeSearchBtn?.addEventListener("click", () => {
+  searchBarWrap.style.display = "none";
+  searchInput.value = "";
+  filterMessages("");
+});
+
+function filterMessages(term) {
+  const q = term.trim().toLowerCase();
+  document.querySelectorAll("#chatBox .msg").forEach((msg) => {
+    msg.style.display = !q || msg.textContent.toLowerCase().includes(q) ? "flex" : "none";
+  });
+}
+
+searchInput?.addEventListener("input", (e) => filterMessages(e.target.value));
+
+// ----------------- Formatting Buttons -----------------
 const insertFmt = (t1, t2 = t1) => {
-  if(!input) return;
-  const s = input.selectionStart, e = input.selectionEnd, v = input.value;
+  if (!input) return;
+  const s = input.selectionStart;
+  const e = input.selectionEnd;
+  const v = input.value;
   input.value = v.substring(0, s) + t1 + v.substring(s, e) + t2 + v.substring(e);
+  if (charCount) charCount.textContent = `${input.value.length}/500`;
   input.focus();
 };
+
 document.getElementById("fmtBold")?.addEventListener("click", () => insertFmt("*"));
 document.getElementById("fmtItalic")?.addEventListener("click", () => insertFmt("_"));
 document.getElementById("fmtStrike")?.addEventListener("click", () => insertFmt("~"));
 document.getElementById("fmtCode")?.addEventListener("click", () => insertFmt("```\n", "\n```"));
 
-// Mobile viewport height fix
-const adjustViewport = () => document.documentElement.style.setProperty('--vh', `${window.innerHeight * 0.01}px`);
-window.addEventListener('resize', adjustViewport);
-adjustViewport();
-
-// ----------------- Voice Recording -----------------
-let mediaRecorder;
+// ----------------- Voice Recording (3 min auto-delete) -----------------
+let mediaRecorder = null;
 let audioChunks = [];
 let isRecording = false;
-let recordTimerInterval;
+let recordTimerInterval = null;
 
 recordBtn?.addEventListener("click", async () => {
-  if (!username) return alert("Please set your name first!");
+  if (!username) return alert("Enter a display name first.");
 
   if (!isRecording) {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       mediaRecorder = new MediaRecorder(stream);
+      audioChunks = [];
       mediaRecorder.start();
       isRecording = true;
       recordBtn.classList.add("recording");
-      
-      let recordSeconds = 0;
+
+      let seconds = 0;
       recordingOverlay.style.display = "flex";
       recordingTimer.textContent = "00:00";
       recordTimerInterval = setInterval(() => {
-        recordSeconds++;
-        const m = String(Math.floor(recordSeconds / 60)).padStart(2, '0');
-        const s = String(recordSeconds % 60).padStart(2, '0');
+        seconds++;
+        const m = String(Math.floor(seconds / 60)).padStart(2, "0");
+        const s = String(seconds % 60).padStart(2, "0");
         recordingTimer.textContent = `${m}:${s}`;
       }, 1000);
 
-      mediaRecorder.addEventListener("dataavailable", event => {
-        audioChunks.push(event.data);
+      mediaRecorder.addEventListener("dataavailable", (e) => {
+        if (e.data.size > 0) audioChunks.push(e.data);
       });
 
-      mediaRecorder.addEventListener("stop", async () => {
+      mediaRecorder.addEventListener("stop", () => {
         const audioBlob = new Blob(audioChunks, { type: "audio/webm" });
         const reader = new FileReader();
-        reader.readAsDataURL(audioBlob);
         reader.onloadend = () => {
-          const base64Audio = reader.result;
-          const newMsgRef = push(messagesRef, {
+          const now = Date.now();
+          push(messagesRef, {
             type: "audio",
-            src: base64Audio,
+            src: reader.result,
             sender: username,
             admin: isAdmin,
-            timestamp: Date.now()
+            timestamp: now,
+            expiresAt: now + EXPIRY_MEDIA_MS
           });
-          // Delete voice message after 30 seconds
-          setTimeout(() => remove(ref(database, getMessagePath(newMsgRef.key))), 30000);
         };
+        reader.readAsDataURL(audioBlob);
         audioChunks = [];
       });
     } catch (err) {
-      console.error("Microphone access denied:", err);
-      alert("Microphone permission is required to send voice messages.");
+      console.error("Microphone error:", err);
+      alert("Microphone permission is required for voice notes.");
     }
   } else {
-    mediaRecorder.stop();
+    mediaRecorder?.stop();
     isRecording = false;
     recordBtn.classList.remove("recording");
     clearInterval(recordTimerInterval);
     recordingOverlay.style.display = "none";
-    mediaRecorder.stream.getTracks().forEach(track => track.stop());
+    mediaRecorder?.stream.getTracks().forEach((t) => t.stop());
   }
 });
 
-// ----------------- Image Upload -----------------
+// ----------------- File / Image Upload (Images & Videos: 3 min; Docs: 48h) -----------------
 uploadImageBtn?.addEventListener("click", () => {
-  if (!username) return alert("Please set your name first!");
+  if (!username) return alert("Enter a display name first.");
   imageUploadInput.click();
 });
 
@@ -325,33 +417,51 @@ imageUploadInput?.addEventListener("change", (e) => {
   const file = e.target.files[0];
   if (!file) return;
 
-  // Max 10MB
   if (file.size > 10 * 1024 * 1024) {
-    alert("File is too large (max 10MB).");
+    alert("File is too large (max 10 MB).");
+    imageUploadInput.value = "";
     return;
   }
 
   const reader = new FileReader();
   reader.onloadend = () => {
     let type = "file";
-    if(file.type.startsWith("image/")) type = "image";
-    else if(file.type.startsWith("video/")) type = "video";
+    if (file.type.startsWith("image/")) type = "image";
+    else if (file.type.startsWith("video/")) type = "video";
 
-    const newMsgRef = push(messagesRef, {
-      type: type,
+    const now = Date.now();
+    const ttl = type === "image" || type === "video" ? EXPIRY_MEDIA_MS : EXPIRY_MESSAGE_MS;
+
+    push(messagesRef, {
+      type,
       src: reader.result,
       fileName: file.name,
       sender: username,
       admin: isAdmin,
-      timestamp: Date.now()
+      timestamp: now,
+      expiresAt: now + ttl
     });
-    if (type === "image" || type === "video") {
-      setTimeout(() => remove(ref(database, getMessagePath(newMsgRef.key))), 15000);
-    }
   };
   reader.readAsDataURL(file);
   imageUploadInput.value = "";
 });
+
+// ----------------- Prune Oldest Messages in Current Room -----------------
+async function pruneCurrentRoom() {
+  try {
+    const snapshot = await get(messagesRef);
+    if (!snapshot.exists()) return;
+    const entries = Object.entries(snapshot.val()).sort(
+      (a, b) => (a[1].timestamp || 0) - (b[1].timestamp || 0)
+    );
+    if (entries.length > MAX_ROOM_MESSAGES) {
+      const toDelete = entries.slice(0, entries.length - MAX_ROOM_MESSAGES);
+      toDelete.forEach(([k]) => remove(ref(database, getMessagePath(k))).catch(() => {}));
+    }
+  } catch (err) {
+    console.error("Prune error:", err);
+  }
+}
 
 // ----------------- Send Message -----------------
 async function sendMessage() {
@@ -359,183 +469,148 @@ async function sendMessage() {
   const msg = input.value.trim();
   if (!msg) return;
 
-  // Admin command /clear
   if (isAdmin && msg === "/clear") {
     remove(messagesRef);
     chatBox.innerHTML = "";
+    trackedMessages.clear();
     input.value = "";
+    if (charCount) charCount.textContent = "0/500";
     return;
   }
 
-  // Puter AI Auth Guard
   if (msg.toLowerCase().startsWith("@ai")) {
+    if (!hasPuter()) return alert("Puter AI is unavailable right now.");
     if (!puter.auth.isSignedIn()) {
       try {
         await puter.auth.signIn();
-        if (puterAuthBtn) puterAuthBtn.textContent = "🧠✓";
-      } catch (e) {
-        alert("You must connect your Puter account to use AI features.");
+        syncPuterIcon();
+      } catch {
+        alert("Sign in to Puter to use @ai features.");
         return;
       }
     }
   }
 
-  const messageRef = push(messagesRef, {
+  const isGhost = Boolean(ghostModeToggle?.checked);
+  const now = Date.now();
+
+  push(messagesRef, {
     type: "text",
     text: msg,
     sender: username,
     admin: isAdmin,
     replyTo: replyTarget,
-    ghost: ghostModeToggle?.checked || false,
-    timestamp: Date.now()
+    ghost: isGhost,
+    timestamp: now,
+    expiresAt: now + (isGhost ? EXPIRY_GHOST_MS : EXPIRY_MESSAGE_MS)
   });
 
   input.value = "";
-  set(ref(database, currentRoom === "General" ? `typing/${username}` : `rooms/${currentRoom}/typing/${username}`), false);
-  
-  // Reset Reply Preview
+  if (charCount) charCount.textContent = "0/500";
+  remove(ref(database, getTypingPath(safeUsername))).catch(() => {});
+
   replyTarget = null;
-  if(replyPreview) replyPreview.style.display = "none";
+  if (replyPreview) replyPreview.style.display = "none";
 
-  if (isAdmin && !isMuted) {
-    adminDing.play().catch(() => {});
-  }
+  if (isAdmin && !isMuted) adminDing.play().catch(() => {});
 
-  const expireMs = ghostModeToggle?.checked ? 15000 : 3600000;
-  setTimeout(() => remove(ref(database, getMessagePath(messageRef.key))), expireMs);
+  pruneCurrentRoom();
 
-  // Prune messages to keep only the latest 50
-  get(messagesRef).then((snapshot) => {
-    if (snapshot.exists()) {
-      const keys = Object.keys(snapshot.val());
-      if (keys.length > 50) {
-        const keysToRemove = keys.slice(0, keys.length - 50);
-        keysToRemove.forEach(k => remove(ref(database, `messages/${k}`)));
-      }
-    }
-  });
+  // Puter AI handling
+  if (msg.toLowerCase().startsWith("@ai")) {
+    const aiQuery = msg.substring(3).trim();
+    if (!aiQuery) return;
 
-  // Puter.js AI response
-  if (!isAdmin || msg !== "/clear") {
-    if (msg.toLowerCase().startsWith("@ai")) {
-      const aiQuery = msg.substring(3).trim();
-      if (aiQuery) {
-        // Check for natural language image requests
-        const imgRegex = /(?:create|generate|make|draw|show).*(?:image|picture|photo|drawing)\s+(?:of\s+)?(.*)/i;
-        const drawRegex = /draw\s+(?:a|an|the|some)\s+(.*)/i;
-        const pollRegex = /(?:ask|create|make).*(?:question|poll)\s+(?:about\s+)?(.*)/i;
-        
-        let imagePrompt = null;
-        let pollTopic = null;
-        const imgMatch = aiQuery.match(imgRegex);
-        const drawMatch = aiQuery.match(drawRegex);
-        const pollMatch = aiQuery.match(pollRegex);
-        
-        if (imgMatch && imgMatch[1]) imagePrompt = imgMatch[1];
-        else if (drawMatch && drawMatch[1]) imagePrompt = drawMatch[1];
-        else if (pollMatch && pollMatch[1]) pollTopic = pollMatch[1];
+    const imgMatch = aiQuery.match(/(?:create|generate|make|draw|show).*(?:image|picture|photo|drawing)\s+(?:of\s+)?(.*)/i);
+    const drawMatch = aiQuery.match(/draw\s+(?:a|an|the|some)\s+(.*)/i);
+    const pollMatch = aiQuery.match(/(?:ask|create|make).*(?:question|poll)\s+(?:about\s+)?(.*)/i);
 
-        if (imagePrompt) {
-          getAIImageResponse(imagePrompt.trim());
-        } else if (pollTopic) {
-          getAIPollResponse(pollTopic.trim());
-        } else {
-          getAIResponse(aiQuery);
-        }
-      }
-    }
+    if (imgMatch?.[1]) getAIImageResponse(imgMatch[1].trim());
+    else if (drawMatch?.[1]) getAIImageResponse(drawMatch[1].trim());
+    else if (pollMatch?.[1]) getAIPollResponse(pollMatch[1].trim());
+    else getAIResponse(aiQuery);
   }
 }
 
 async function getAIImageResponse(prompt) {
+  const aiTypingRef = ref(database, getTypingPath("AI_Friend"));
   try {
-    const aiRef = ref(database, currentRoom === "General" ? `typing/AI Friend` : `rooms/${currentRoom}/typing/AI Friend`);
-    set(aiRef, true);
+    set(aiTypingRef, "AI Friend");
     const imageElement = await puter.ai.txt2img(prompt);
-    
-    const newMsgRef = push(messagesRef, {
+    const now = Date.now();
+    push(messagesRef, {
       type: "image",
       src: imageElement.src,
       sender: "AI Friend",
       admin: false,
-      timestamp: Date.now()
+      timestamp: now,
+      expiresAt: now + EXPIRY_MEDIA_MS
     });
-    set(aiRef, false);
-
-    // Delete the image from Firebase after 15 seconds
-    setTimeout(() => {
-      remove(ref(database, getMessagePath(newMsgRef.key)));
-    }, 15000);
-  } catch (error) {
-    console.error("Puter AI Image error:", error);
-    const aiRef = ref(database, currentRoom === "General" ? `typing/AI Friend` : `rooms/${currentRoom}/typing/AI Friend`);
-    set(aiRef, false);
+  } catch (err) {
+    console.error("AI image error:", err);
+  } finally {
+    remove(aiTypingRef).catch(() => {});
   }
 }
 
 async function getAIPollResponse(topic) {
+  const aiTypingRef = ref(database, getTypingPath("AI_Friend"));
   try {
-    const aiRef = ref(database, currentRoom === "General" ? `typing/AI Friend` : `rooms/${currentRoom}/typing/AI Friend`);
-    set(aiRef, true);
-    const prompt = `Create a multiple choice question about ${topic}. Return ONLY valid JSON exactly like this: {"question": "Question text?", "options": ["Option 1", "Option 2", "Option 3", "Option 4"], "answerIndex": 0} where answerIndex is the number (0-3) of the correct option. Do not include markdown formatting.`;
+    set(aiTypingRef, "AI Friend");
+    const prompt = `Create a multiple choice question about ${topic}. Return ONLY valid JSON: {"question": "Question text?", "options": ["Option 1", "Option 2", "Option 3", "Option 4"], "answerIndex": 0}. No markdown.`;
     const response = await puter.ai.chat(prompt, { response_format: { type: "json_object" } });
-    
-    let content = typeof response === 'string' ? response : (response?.message?.content || "{}");
-    if (Array.isArray(content)) content = content[0]?.text;
-    
-    // Clean up any markdown that might sneak in
-    content = content.replace(/```json/g, '').replace(/```/g, '').trim();
+    let content = typeof response === "string" ? response : (response?.message?.content || "{}");
+    if (Array.isArray(content)) content = content[0]?.text || "{}";
+    content = content.replace(/```json|```/g, "").trim();
     const pollData = JSON.parse(content);
 
-    const newMsgRef = push(messagesRef, {
+    const now = Date.now();
+    push(messagesRef, {
       type: "poll",
       poll: pollData,
       sender: "AI Friend",
       admin: false,
-      timestamp: Date.now()
+      timestamp: now,
+      expiresAt: now + EXPIRY_MESSAGE_MS
     });
-    set(aiRef, false);
-
-    // Delete the poll after 1 hour
-    setTimeout(() => remove(ref(database, getMessagePath(newMsgRef.key))), 3600000);
-  } catch (error) {
-    console.error("Puter AI Poll error:", error);
-    const aiRef = ref(database, currentRoom === "General" ? `typing/AI Friend` : `rooms/${currentRoom}/typing/AI Friend`);
-    set(aiRef, false);
+  } catch (err) {
+    console.error("AI poll error:", err);
+  } finally {
+    remove(aiTypingRef).catch(() => {});
   }
 }
 
 async function getAIResponse(userMsg) {
+  const aiTypingRef = ref(database, getTypingPath("AI_Friend"));
   try {
-    const aiRef = ref(database, currentRoom === "General" ? `typing/AI Friend` : `rooms/${currentRoom}/typing/AI Friend`);
-    set(aiRef, true);
-    const prompt = `Act as a friendly chat companion in a group chat. Suggest ideas if applicable. Reply like a friend. Keep your response strictly under 30 words. Message: "${userMsg}"`;
+    set(aiTypingRef, "AI Friend");
+    const prompt = `Act as a friendly group chat companion. Reply naturally and concisely under 30 words. Message: "${userMsg}"`;
     const response = await puter.ai.chat(prompt);
-    
-    let answerText = typeof response === 'string' ? response : (response?.message?.content || "...");
-    if (Array.isArray(answerText)) answerText = answerText[0]?.text;
+    let answerText = typeof response === "string" ? response : (response?.message?.content || "...");
+    if (Array.isArray(answerText)) answerText = answerText[0]?.text || "...";
 
-    const newMsgRef = push(messagesRef, {
+    const now = Date.now();
+    push(messagesRef, {
       type: "text",
       text: answerText,
       sender: "AI Friend",
       admin: false,
-      timestamp: Date.now()
+      timestamp: now,
+      expiresAt: now + EXPIRY_MESSAGE_MS
     });
-    set(aiRef, false);
-
-    // Delete AI's text message after 1 hour
-    setTimeout(() => remove(ref(database, getMessagePath(newMsgRef.key))), 3600000);
-  } catch (error) {
-    console.error("Puter AI error:", error);
-    const aiRef = ref(database, currentRoom === "General" ? `typing/AI Friend` : `rooms/${currentRoom}/typing/AI Friend`);
-    set(aiRef, false);
+  } catch (err) {
+    console.error("AI chat error:", err);
+  } finally {
+    remove(aiTypingRef).catch(() => {});
   }
 }
 
 sendBtn?.addEventListener("click", sendMessage);
-input?.addEventListener("keypress", e => {
-  if (e.key === "Enter") sendMessage();
+input?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    sendMessage();
+  }
 });
 
 cancelReplyBtn?.addEventListener("click", () => {
@@ -543,45 +618,54 @@ cancelReplyBtn?.addEventListener("click", () => {
   replyPreview.style.display = "none";
 });
 
-// ----------------- Markdown / Text Formatter -----------------
+// ----------------- Safe Text Formatter -----------------
 function formatMessageText(text) {
   if (!text) return "";
-  return text
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") // HTML Escaping
-    .replace(/```([\s\S]*?)```/g, '<pre class="code-block"><code>$1</code></pre>') // Code blocks
-    .replace(/\*(.*?)\*/g, "<strong>$1</strong>") // Bold
-    .replace(/_(.*?)_/g, "<em>$1</em>") // Italic
-    .replace(/~(.*?)~/g, "<del>$1</del>") // Strikethrough
-    .replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" class="chat-link">$1</a>') // Link detection
-    .replace(/@(\w+)/g, '<span class="tagged">@$1</span>'); // Mentions
+  const escaped = String(text)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+  return escaped
+    .replace(/```([\s\S]*?)```/g, '<pre class="code-block"><code>$1</code></pre>')
+    .replace(/\*(.*?)\*/g, "<strong>$1</strong>")
+    .replace(/_(.*?)_/g, "<em>$1</em>")
+    .replace(/~(.*?)~/g, "<del>$1</del>")
+    .replace(/(https?:\/\/[^\s<"&']+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer" class="chat-link">$1</a>')
+    .replace(/@(\w+)/g, '<span class="tagged">@$1</span>');
 }
 
 // ----------------- Reactions UI -----------------
-function updateReactionsUI(div, reactions, msgKey) {
-  let displayDiv = div.querySelector(".reactions-display");
+function updateReactionsUI(bubble, reactions, msgKey) {
+  let displayDiv = bubble.querySelector(".reactions-display");
+  if (!reactions || Object.keys(reactions).length === 0) {
+    displayDiv?.remove();
+    return;
+  }
   if (!displayDiv) {
     displayDiv = document.createElement("div");
     displayDiv.className = "reactions-display";
-    div.appendChild(displayDiv);
+    bubble.appendChild(displayDiv);
   }
   displayDiv.innerHTML = "";
-  
-  if (reactions) {
-    for (const [emoji, users] of Object.entries(reactions)) {
-      const userCount = Object.keys(users).length;
-      if (userCount > 0) {
-        const badge = document.createElement("span");
-        badge.className = "reaction-badge";
-        badge.textContent = `${emoji} ${userCount}`;
-        badge.title = Object.keys(users).join(", ");
-        badge.addEventListener("click", () => {
-          const refPath = ref(database, `messages/${msgKey}/reactions/${emoji}/${username}`);
-          if (users[username]) remove(refPath);
-          else set(refPath, true);
-        });
-        displayDiv.appendChild(badge);
-      }
-    }
+
+  for (const [emoji, users] of Object.entries(reactions)) {
+    const names = Object.keys(users || {});
+    if (names.length === 0) continue;
+
+    const badge = document.createElement("span");
+    badge.className = "reaction-badge";
+    badge.textContent = `${emoji} ${names.length}`;
+    badge.title = names.join(", ");
+    badge.addEventListener("click", () => {
+      if (!safeUsername) return;
+      const reactRef = ref(database, `${getMessagePath(msgKey)}/reactions/${emoji}/${safeUsername}`);
+      if (users[safeUsername]) remove(reactRef);
+      else set(reactRef, true);
+    });
+    displayDiv.appendChild(badge);
   }
 }
 
@@ -589,400 +673,451 @@ function updateReactionsUI(div, reactions, msgKey) {
 let unsubAdded, unsubChanged, unsubRemoved, unsubTyping;
 
 function initChatListeners() {
-  if (unsubAdded) unsubAdded();
-  if (unsubChanged) unsubChanged();
-  if (unsubRemoved) unsubRemoved();
-  if (unsubTyping) unsubTyping();
+  unsubAdded?.();
+  unsubChanged?.();
+  unsubRemoved?.();
+  unsubTyping?.();
 
-  unsubTyping = onValue(typingRef, snapshot => {
+  unsubTyping = onValue(typingRef, (snapshot) => {
     const typingUsers = snapshot.val() || {};
-    const others = Object.keys(typingUsers).filter(u => typingUsers[u] && u !== username);
+    const others = Object.entries(typingUsers)
+      .filter(([k, val]) => val && k !== safeUsername)
+      .map(([, val]) => (typeof val === "string" ? val : "Someone"));
+
     if (others.length > 0) {
-      typingText.textContent = `${others.join(", ")} typing...`;
-      typingIndicator.style.display = "block";
+      typingText.textContent = `${others.join(", ")} typing`;
+      typingIndicator.style.display = "flex";
     } else {
       typingIndicator.style.display = "none";
     }
   });
 
-  unsubAdded = onChildAdded(messagesRef, snapshot => {
-  const data = snapshot.val();
-  const key = snapshot.key;
-  if (!data || !chatBox) return;
+  unsubAdded = onChildAdded(messagesRef, (snapshot) => {
+    const data = snapshot.val();
+    const key = snapshot.key;
+    if (!data || !chatBox) return;
 
-  const div = document.createElement("div");
-  div.className = "msg";
-  div.id = `msg-${key}`;
-  if (data.sender === username) div.classList.add("self");
-  if (data.ghost) div.classList.add("ghost-msg");
+    const path = getMessagePath(key);
+    const expiresAt = computeExpiresAt(data);
+    const now = Date.now();
 
-  if (data.type === "system") {
-    div.style.textAlign = "center";
-    div.style.opacity = "0.8";
-    div.style.width = "100%";
-    div.style.justifyContent = "center";
-    div.textContent = data.text;
-  } else {
-    const avatar = document.createElement("div");
-    avatar.className = "avatar";
-    avatar.textContent = data.sender === "ADMIN" ? "👑" : (data.sender === "AI Friend" ? "🤖" : data.sender.charAt(0).toUpperCase());
-    
-    const msgContent = document.createElement("div");
-    msgContent.className = "msg-content";
-
-    const nameSpan = document.createElement("span");
-    nameSpan.className = "sender";
-    nameSpan.textContent = `${data.sender}: `;
-    if (data.admin) nameSpan.classList.add("admin");
-    
-    const timeSpan = document.createElement("span");
-    timeSpan.className = "msg-time";
-    timeSpan.textContent = new Date(data.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    nameSpan.appendChild(timeSpan);
-
-    // Apply Message Action Buttons (Copy, Read, Reply, Delete)
-    const actionsSpan = document.createElement("span");
-    actionsSpan.style.float = "right";
-
-    if (data.type === "text" || data.type === "poll") {
-      const copyBtn = document.createElement("span");
-      copyBtn.textContent = "📋";
-      copyBtn.className = "msg-action-btn";
-      copyBtn.title = "Copy Message";
-      copyBtn.addEventListener("click", () => navigator.clipboard.writeText(div.dataset.rawText || data.text || data.poll?.question));
-      actionsSpan.appendChild(copyBtn);
+    // Already expired? Delete immediately from Firebase and skip rendering.
+    if (now >= expiresAt) {
+      remove(ref(database, path)).catch(() => {});
+      return;
     }
 
-    if (data.type === "text") {
-      const ttsBtn = document.createElement("span");
-      ttsBtn.textContent = "🔊";
-      ttsBtn.className = "msg-action-btn";
-      ttsBtn.title = "Read Aloud";
-      ttsBtn.addEventListener("click", async () => {
-        try { 
-          if (!puter.auth.isSignedIn()) {
-            await puter.auth.signIn();
-            if (puterAuthBtn) puterAuthBtn.textContent = "🧠✓";
-          }
-          const audio = await puter.ai.txt2speech(div.dataset.rawText || data.text); 
-          audio.play(); 
-        } catch(e) { alert("Auth required to read aloud."); }
-      });
-      actionsSpan.appendChild(ttsBtn);
-    }
+    const row = document.createElement("div");
+    row.className = "msg";
+    row.id = `msg-${key}`;
 
-    if (data.type === "text" && data.sender === username) {
-      const editBtn = document.createElement("span");
-      editBtn.textContent = "✏️";
-      editBtn.className = "msg-action-btn";
-      editBtn.title = "Edit message";
-      
-      const checkEditTime = () => {
-        if (Date.now() - data.timestamp > 60000) {
-          editBtn.style.display = "none";
-        }
-      };
-      checkEditTime();
-      const editInterval = setInterval(checkEditTime, 10000);
-
-      editBtn.addEventListener("click", () => {
-        if (Date.now() - data.timestamp > 60000) {
-          alert("You can only edit messages within 1 minute of sending.");
-          editBtn.style.display = "none";
-          clearInterval(editInterval);
-          return;
-        }
-        const currentText = div.dataset.rawText || data.text;
-        const newText = prompt("Edit your message:", currentText);
-        if (newText !== null && newText.trim() !== "" && newText.trim() !== currentText) {
-          update(ref(database, `messages/${key}`), { text: newText.trim(), edited: true });
-        }
-      });
-      actionsSpan.appendChild(editBtn);
-    }
-
-    const replyBtn = document.createElement("span");
-    replyBtn.textContent = "↩️";
-    replyBtn.className = "msg-action-btn";
-    replyBtn.title = "Reply";
-    replyBtn.addEventListener("click", () => {
-      replyTarget = { sender: data.sender, text: div.dataset.rawText || data.text || `[${data.type}]` };
-      replyPreviewText.textContent = `Replying to ${data.sender}: ${replyTarget.text}`;
-      replyPreview.style.display = "flex";
-      input.focus();
-    });
-    actionsSpan.appendChild(replyBtn);
-
-    if (isAdmin || data.sender === username) {
-      const deleteBtn = document.createElement("span");
-      deleteBtn.textContent = "🗑️";
-      deleteBtn.className = "msg-action-btn";
-      deleteBtn.title = "Delete message";
-      deleteBtn.addEventListener("click", () => { if (confirm("Delete this message?")) remove(ref(database, `messages/${key}`)); });
-      actionsSpan.appendChild(deleteBtn);
-    }
-
-    nameSpan.appendChild(actionsSpan);
-    msgContent.appendChild(nameSpan);
-
-    if (data.replyTo) {
-      const quoteDiv = document.createElement("div");
-      quoteDiv.className = "quoted-msg";
-      quoteDiv.textContent = `${data.replyTo.sender}: ${data.replyTo.text}`;
-      msgContent.appendChild(quoteDiv);
-    }
-
-    if (data.type === "image") {
-      const imgContainer = document.createElement("div");
-      imgContainer.style.display = "flex";
-      imgContainer.style.flexDirection = "column";
-      imgContainer.style.alignItems = "flex-start";
-
-      const img = document.createElement("img");
-      img.src = data.src;
-      img.className = "chat-img";
-      img.onload = () => { chatBox.scrollTop = chatBox.scrollHeight; };
-      imgContainer.appendChild(img);
-
-      const downloadBtn = document.createElement("a");
-      downloadBtn.href = data.src;
-      downloadBtn.download = `ai_image_${Date.now()}.png`;
-      downloadBtn.target = "_blank";
-      downloadBtn.textContent = "⬇️ Download Image";
-      downloadBtn.className = "download-btn";
-      imgContainer.appendChild(downloadBtn);
-
-      const timerSpan = document.createElement("span");
-      timerSpan.className = "msg-timer";
-      imgContainer.appendChild(timerSpan);
-      
-      const expireTime = data.timestamp + 15000;
-      const updateTimer = () => {
-        const remaining = Math.max(0, Math.ceil((expireTime - Date.now()) / 1000));
-        timerSpan.textContent = `⏳ Disappears in ${remaining}s`;
-        if (remaining <= 0) clearInterval(interval);
-      };
-      updateTimer();
-      const interval = setInterval(updateTimer, 1000);
-
-      msgContent.appendChild(imgContainer);
-    } else if (data.type === "audio") {
-      const audio = document.createElement("audio");
-      audio.controls = true;
-      audio.src = data.src;
-      msgContent.appendChild(audio);
-
-      const timerSpan = document.createElement("span"); timerSpan.className = "msg-timer";
-      msgContent.appendChild(timerSpan);
-      const expireTime = data.timestamp + 30000;
-      const int = setInterval(() => { const r = Math.max(0, Math.ceil((expireTime - Date.now()) / 1000)); timerSpan.textContent = `⏳ Disappears in ${r}s`; if(r <= 0) clearInterval(int); }, 1000);
-    } else if (data.type === "video") {
-      const vid = document.createElement("video"); vid.controls = true; vid.style.maxWidth = "100%"; vid.style.borderRadius = "8px"; vid.src = data.src;
-      msgContent.appendChild(vid);
-      const ts = document.createElement("span"); ts.className = "msg-timer"; msgContent.appendChild(ts);
-      const ex = data.timestamp + 15000; const int = setInterval(() => { const r = Math.max(0, Math.ceil((ex - Date.now()) / 1000)); ts.textContent = `⏳ Disappears in ${r}s`; if(r <= 0) clearInterval(int); }, 1000);
-    } else if (data.type === "file") {
-      const fLink = document.createElement("a"); fLink.href = data.src; fLink.download = data.fileName || "file"; fLink.className = "file-attachment";
-      fLink.innerHTML = `<span class="file-icon">📄</span> <span style="word-break: break-all;">${data.fileName || "Download"}</span>`;
-      msgContent.appendChild(fLink);
-      const timerSpan = document.createElement("span");
-    } else if (data.type === "poll" && data.poll) {
-      const pollContainer = document.createElement("div");
-      pollContainer.className = "poll-container";
-      
-      const qSpan = document.createElement("div");
-      qSpan.className = "poll-question";
-      qSpan.textContent = data.poll.question;
-      pollContainer.appendChild(qSpan);
-
-      data.poll.options.forEach((opt, index) => {
-        const btn = document.createElement("button");
-        btn.className = "poll-option";
-        btn.textContent = opt;
-        btn.addEventListener("click", () => {
-          if (pollContainer.classList.contains("answered")) return;
-          pollContainer.classList.add("answered");
-          const allOptions = pollContainer.querySelectorAll(".poll-option");
-          allOptions.forEach((b, i) => {
-            b.disabled = true; // Disable all buttons
-            if (i === data.poll.answerIndex) b.classList.add("correct");
-            else if (i === index) b.classList.add("wrong");
-          });
-        });
-        pollContainer.appendChild(btn);
-      });
-      
-      msgContent.appendChild(pollContainer);
+    if (data.type === "system" || data.type === "announcement") {
+      row.classList.add("system-row");
+      const pill = document.createElement("div");
+      pill.className = data.type === "announcement" ? "system-pill announcement" : "system-pill";
+      pill.textContent = data.type === "announcement" ? `Announcement: ${data.text}` : data.text;
+      row.appendChild(pill);
+      trackedMessages.set(key, { expiresAt, path, badgeEl: null, isGhost: false });
     } else {
-      const textSpan = document.createElement("span");
-      textSpan.className = "text";
-      if (data.text) div.dataset.rawText = data.text;
-      textSpan.innerHTML = formatMessageText(data.text);
-      if (data.edited) {
-        textSpan.innerHTML += ' <span class="edited-mark">(edited)</span>';
-      }
-      msgContent.appendChild(textSpan);
-    }
+      const isSelf = data.sender === username;
+      if (isSelf) row.classList.add("self");
+      if (data.ghost) row.classList.add("ghost-msg");
 
-    if (data.ghost) {
-      const gSpan = document.createElement("span"); gSpan.className = "msg-timer"; gSpan.style.color = "#ff007f";
-      msgContent.appendChild(gSpan);
-      const expireTime = data.timestamp + 15000;
-      const updateTimer = () => {
-        const remaining = Math.max(0, Math.ceil((expireTime - Date.now()) / 1000));
-        gSpan.textContent = `👻 Vanishes in ${remaining}s`;
-        if (remaining <= 0) clearInterval(int);
-      };
-      updateTimer();
-      const int = setInterval(updateTimer, 1000);
-    }
+      const avatar = document.createElement("div");
+      avatar.className = "avatar";
+      avatar.style.backgroundColor = data.sender === "AI Friend" ? "#6366f1" : getSenderColor(data.sender || "?");
+      avatar.textContent = data.sender === "ADMIN" ? "★" : (data.sender === "AI Friend" ? "AI" : (data.sender || "?").charAt(0).toUpperCase());
 
-    // Reaction Logic
-    const reactBtn = document.createElement("button");
-    reactBtn.className = "reaction-btn";
-    reactBtn.innerHTML = "😀+";
-    reactBtn.title = "Add Reaction";
-    
-    reactBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      
-      document.querySelectorAll('.reaction-picker').forEach(p => p.remove());
+      const bubble = document.createElement("div");
+      bubble.className = "msg-bubble";
 
-      const existingPicker = div.querySelector('.reaction-picker');
-      if (existingPicker) {
-        existingPicker.remove();
-        return;
-      }
-      const pickerDiv = document.createElement("div");
-      pickerDiv.className = "reaction-picker";
-      const emojis = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
-      emojis.forEach(em => {
-        const span = document.createElement("span");
-        span.textContent = em;
-        span.addEventListener("click", (e) => {
-          e.stopPropagation();
-          set(ref(database, `${getMessagePath(key)}/reactions/${em}/${username}`), true);
-          pickerDiv.remove();
+      // Header: Sender + Actions
+      const header = document.createElement("div");
+      header.className = "msg-header";
+
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "sender";
+      nameSpan.textContent = data.sender || "Unknown";
+      nameSpan.style.color = getSenderColor(data.sender || "?");
+      if (data.admin) nameSpan.classList.add("admin");
+
+      const actions = document.createElement("div");
+      actions.className = "msg-actions";
+
+      // React button
+      const reactBtn = document.createElement("button");
+      reactBtn.type = "button";
+      reactBtn.className = "msg-action-btn";
+      reactBtn.title = "React";
+      reactBtn.textContent = "☺";
+      reactBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        document.querySelectorAll(".reaction-picker").forEach((p) => p.remove());
+        const picker = document.createElement("div");
+        picker.className = "reaction-picker";
+        ["👍", "❤️", "😂", "😮", "😢", "🙏"].forEach((em) => {
+          const sp = document.createElement("span");
+          sp.textContent = em;
+          sp.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            if (!safeUsername) return;
+            set(ref(database, `${path}/reactions/${em}/${safeUsername}`), true);
+            picker.remove();
+          });
+          picker.appendChild(sp);
         });
-        pickerDiv.appendChild(span);
+        bubble.appendChild(picker);
       });
-      msgContent.appendChild(pickerDiv);
-    });
+      actions.appendChild(reactBtn);
 
-    msgContent.appendChild(reactBtn);
-    if (data.reactions) updateReactionsUI(msgContent, data.reactions, key);
+      // Reply button
+      const replyBtn = document.createElement("button");
+      replyBtn.type = "button";
+      replyBtn.className = "msg-action-btn";
+      replyBtn.title = "Reply";
+      replyBtn.textContent = "↩";
+      replyBtn.addEventListener("click", () => {
+        replyTarget = { sender: data.sender, text: row.dataset.rawText || data.text || `[${data.type}]` };
+        replyPreviewText.textContent = `${data.sender}: ${replyTarget.text}`;
+        replyPreview.style.display = "flex";
+        input.focus();
+      });
+      actions.appendChild(replyBtn);
 
-    div.appendChild(avatar);
-    div.appendChild(msgContent);
-
-    // Desktop Notifications
-    if (data.sender !== username && data.type !== "system" && !isMuted) {
-      if (Notification.permission === "granted" && document.hidden) {
-        new Notification(`New message from ${data.sender}`, { body: data.type === 'text' ? data.text : `Sent a ${data.type}` });
+      // Copy & TTS for text
+      if (data.type === "text" || data.type === "poll") {
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "msg-action-btn";
+        copyBtn.title = "Copy";
+        copyBtn.textContent = "⧉";
+        copyBtn.addEventListener("click", () => {
+          navigator.clipboard.writeText(row.dataset.rawText || data.text || data.poll?.question || "");
+        });
+        actions.appendChild(copyBtn);
       }
-    }
-  }
 
-  const isScrolledToBottom = chatBox.scrollHeight - chatBox.scrollTop <= chatBox.clientHeight + 150;
-  chatBox.appendChild(div);
-  
-  if (isScrolledToBottom || data.sender === username) {
-    setTimeout(() => {
-      chatBox.scrollTop = chatBox.scrollHeight;
-    }, 50);
-  }
-});
+      if (data.type === "text") {
+        const ttsBtn = document.createElement("button");
+        ttsBtn.type = "button";
+        ttsBtn.className = "msg-action-btn";
+        ttsBtn.title = "Read aloud";
+        ttsBtn.textContent = "♪";
+        ttsBtn.addEventListener("click", async () => {
+          if (!hasPuter()) return;
+          try {
+            if (!puter.auth.isSignedIn()) {
+              await puter.auth.signIn();
+              syncPuterIcon();
+            }
+            const audio = await puter.ai.txt2speech(row.dataset.rawText || data.text);
+            audio.play();
+          } catch {
+            alert("Sign in to Puter to use Read Aloud.");
+          }
+        });
+        actions.appendChild(ttsBtn);
+      }
 
-  unsubChanged = onChildChanged(messagesRef, snapshot => {
-  const data = snapshot.val();
-  const key = snapshot.key;
-  const div = document.getElementById(`msg-${key}`);
-  if (div && data && data.type !== "system") {
-    if (data.type === "text") {
-      if (data.text) div.dataset.rawText = data.text;
-      const textSpan = div.querySelector(".text");
-      if (textSpan) {
+      // Edit (within 1 min, own text messages)
+      if (data.type === "text" && isSelf && Date.now() - (data.timestamp || 0) <= 60000) {
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "msg-action-btn";
+        editBtn.title = "Edit";
+        editBtn.textContent = "✎";
+        editBtn.addEventListener("click", () => {
+          if (Date.now() - (data.timestamp || 0) > 60000) {
+            editBtn.remove();
+            return alert("Messages can only be edited within 1 minute.");
+          }
+          const currentText = row.dataset.rawText || data.text;
+          const nextText = prompt("Edit message:", currentText);
+          if (nextText !== null && nextText.trim() && nextText.trim() !== currentText) {
+            update(ref(database, path), { text: nextText.trim(), edited: true });
+          }
+        });
+        actions.appendChild(editBtn);
+      }
+
+      // Delete
+      if (isAdmin || isSelf) {
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "msg-action-btn";
+        delBtn.title = "Delete";
+        delBtn.textContent = "✕";
+        delBtn.addEventListener("click", () => {
+          if (confirm("Delete this message?")) remove(ref(database, path));
+        });
+        actions.appendChild(delBtn);
+      }
+
+      header.appendChild(nameSpan);
+      header.appendChild(actions);
+      bubble.appendChild(header);
+
+      // Quoted reply
+      if (data.replyTo) {
+        const quote = document.createElement("div");
+        quote.className = "quoted-msg";
+        quote.textContent = `${data.replyTo.sender}: ${data.replyTo.text}`;
+        bubble.appendChild(quote);
+      }
+
+      // Content + optional countdown badge
+      let badgeEl = null;
+
+      if (data.type === "image") {
+        const wrap = document.createElement("div");
+        wrap.className = "media-wrap";
+
+        const img = document.createElement("img");
+        img.src = data.src;
+        img.className = "chat-img";
+        img.alt = "Shared image";
+        img.onload = () => { chatBox.scrollTop = chatBox.scrollHeight; };
+        wrap.appendChild(img);
+
+        const metaRow = document.createElement("div");
+        metaRow.className = "media-meta-row";
+
+        const dl = document.createElement("a");
+        dl.href = data.src;
+        dl.download = `kk_image_${data.timestamp || Date.now()}.png`;
+        dl.className = "download-btn";
+        dl.textContent = "Download";
+        metaRow.appendChild(dl);
+
+        badgeEl = document.createElement("span");
+        badgeEl.className = "expiry-badge";
+        badgeEl.textContent = `⏱ ${formatCountdown(expiresAt - now)}`;
+        metaRow.appendChild(badgeEl);
+
+        wrap.appendChild(metaRow);
+        bubble.appendChild(wrap);
+      } else if (data.type === "audio") {
+        const wrap = document.createElement("div");
+        wrap.className = "voice-wrap";
+
+        const audio = document.createElement("audio");
+        audio.controls = true;
+        audio.src = data.src;
+        wrap.appendChild(audio);
+
+        const metaRow = document.createElement("div");
+        metaRow.className = "media-meta-row";
+        metaRow.innerHTML = `<span style="font-size:0.72rem;opacity:0.75;">Voice note</span>`;
+
+        badgeEl = document.createElement("span");
+        badgeEl.className = "expiry-badge";
+        badgeEl.textContent = `⏱ ${formatCountdown(expiresAt - now)}`;
+        metaRow.appendChild(badgeEl);
+
+        wrap.appendChild(metaRow);
+        bubble.appendChild(wrap);
+      } else if (data.type === "video") {
+        const wrap = document.createElement("div");
+        wrap.className = "media-wrap";
+
+        const vid = document.createElement("video");
+        vid.controls = true;
+        vid.className = "chat-video";
+        vid.src = data.src;
+        wrap.appendChild(vid);
+
+        const metaRow = document.createElement("div");
+        metaRow.className = "media-meta-row";
+        metaRow.innerHTML = `<span style="font-size:0.72rem;opacity:0.75;">Video</span>`;
+
+        badgeEl = document.createElement("span");
+        badgeEl.className = "expiry-badge";
+        badgeEl.textContent = `⏱ ${formatCountdown(expiresAt - now)}`;
+        metaRow.appendChild(badgeEl);
+
+        wrap.appendChild(metaRow);
+        bubble.appendChild(wrap);
+      } else if (data.type === "file") {
+        const fLink = document.createElement("a");
+        fLink.href = data.src;
+        fLink.download = data.fileName || "attachment";
+        fLink.className = "file-attachment";
+        fLink.textContent = `📄 ${data.fileName || "Download file"}`;
+        bubble.appendChild(fLink);
+      } else if (data.type === "poll" && data.poll) {
+        const pollContainer = document.createElement("div");
+        pollContainer.className = "poll-container";
+
+        const qDiv = document.createElement("div");
+        qDiv.className = "poll-question";
+        qDiv.textContent = data.poll.question;
+        pollContainer.appendChild(qDiv);
+
+        (data.poll.options || []).forEach((opt, idx) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "poll-option";
+          btn.textContent = opt;
+          btn.addEventListener("click", () => {
+            if (pollContainer.classList.contains("answered")) return;
+            pollContainer.classList.add("answered");
+            pollContainer.querySelectorAll(".poll-option").forEach((b, i) => {
+              b.disabled = true;
+              if (i === data.poll.answerIndex) b.classList.add("correct");
+              else if (i === idx) b.classList.add("wrong");
+            });
+          });
+          pollContainer.appendChild(btn);
+        });
+        bubble.appendChild(pollContainer);
+      } else {
+        const textSpan = document.createElement("div");
+        textSpan.className = "text";
+        if (data.text) row.dataset.rawText = data.text;
         textSpan.innerHTML = formatMessageText(data.text);
-        if (data.edited) {
-          textSpan.innerHTML += ' <span class="edited-mark">(edited)</span>';
-        }
+        bubble.appendChild(textSpan);
+      }
+
+      // Footer: Ghost badge (if ghost), edited mark, timestamp
+      const footer = document.createElement("div");
+      footer.className = "msg-footer";
+
+      if (data.ghost) {
+        badgeEl = document.createElement("span");
+        badgeEl.className = "expiry-badge ghost";
+        badgeEl.textContent = `👻 ${formatCountdown(expiresAt - now)}`;
+        footer.appendChild(badgeEl);
+      }
+
+      if (data.edited) {
+        const ed = document.createElement("span");
+        ed.className = "edited-mark";
+        ed.textContent = "edited";
+        footer.appendChild(ed);
+      }
+
+      const timeSpan = document.createElement("span");
+      timeSpan.className = "msg-time";
+      timeSpan.textContent = new Date(data.timestamp || now).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit"
+      });
+      footer.appendChild(timeSpan);
+      bubble.appendChild(footer);
+
+      if (data.reactions) updateReactionsUI(bubble, data.reactions, key);
+
+      row.appendChild(avatar);
+      row.appendChild(bubble);
+
+      trackedMessages.set(key, {
+        expiresAt,
+        path,
+        badgeEl,
+        isGhost: Boolean(data.ghost)
+      });
+
+      // Desktop notifications
+      if (!isSelf && !isMuted && "Notification" in window && Notification.permission === "granted" && document.hidden) {
+        new Notification(data.sender, {
+          body: data.type === "text" ? data.text : `Sent a ${data.type}`
+        });
       }
     }
-    const msgContent = div.querySelector('.msg-content') || div;
-    updateReactionsUI(msgContent, data.reactions, key);
-  }
+
+    const nearBottom = chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight < 160;
+    chatBox.appendChild(row);
+    if (nearBottom || data.sender === username) {
+      requestAnimationFrame(() => {
+        chatBox.scrollTop = chatBox.scrollHeight;
+      });
+    }
   });
 
-  unsubRemoved = onChildRemoved(messagesRef, snapshot => {
-  const key = snapshot.key;
-  const div = document.getElementById(`msg-${key}`);
-  if (div) {
-    div.remove();
-  }
+  unsubChanged = onChildChanged(messagesRef, (snapshot) => {
+    const data = snapshot.val();
+    const key = snapshot.key;
+    const row = document.getElementById(`msg-${key}`);
+    if (!row || !data || data.type === "system") return;
+
+    const bubble = row.querySelector(".msg-bubble");
+    if (!bubble) return;
+
+    if (data.type === "text") {
+      if (data.text) row.dataset.rawText = data.text;
+      const textEl = bubble.querySelector(".text");
+      if (textEl) textEl.innerHTML = formatMessageText(data.text);
+      if (data.edited && !bubble.querySelector(".edited-mark")) {
+        const footer = bubble.querySelector(".msg-footer");
+        const ed = document.createElement("span");
+        ed.className = "edited-mark";
+        ed.textContent = "edited";
+        footer?.insertBefore(ed, footer.querySelector(".msg-time"));
+      }
+    }
+    updateReactionsUI(bubble, data.reactions, key);
+  });
+
+  unsubRemoved = onChildRemoved(messagesRef, (snapshot) => {
+    const key = snapshot.key;
+    trackedMessages.delete(key);
+    document.getElementById(`msg-${key}`)?.remove();
   });
 }
 
-// Boot listeners
 initChatListeners();
 
-// ----------------- Admin Panel Buttons -----------------
+// ----------------- Admin Controls -----------------
 announceBtn?.addEventListener("click", () => {
   const text = announcementInput.value.trim();
   if (!text) return;
+  const now = Date.now();
   push(messagesRef, {
     type: "announcement",
-    text: text,
+    text,
     sender: "ADMIN",
     admin: true,
-    timestamp: Date.now()
+    timestamp: now,
+    expiresAt: now + EXPIRY_MESSAGE_MS
   });
   announcementInput.value = "";
 });
 
 clearChatBtn?.addEventListener("click", () => {
-  if (confirm("Delete all messages?")) {
+  if (confirm(`Delete all messages in #${currentRoom}?`)) {
     remove(messagesRef);
     chatBox.innerHTML = "";
+    trackedMessages.clear();
   }
 });
 
 clearAIBtn?.addEventListener("click", async () => {
-  if (confirm("Delete all AI messages?")) {
-    const snapshot = await get(messagesRef);
-    if (snapshot.exists()) {
-      const msgs = snapshot.val();
-      for (const [key, msgData] of Object.entries(msgs)) {
-        if (msgData.sender === "AI Friend") {
-          remove(ref(database, `messages/${key}`));
-        }
-      }
+  if (!confirm(`Delete all AI messages in #${currentRoom}?`)) return;
+  const snapshot = await get(messagesRef);
+  if (!snapshot.exists()) return;
+  for (const [key, msgData] of Object.entries(snapshot.val())) {
+    if (msgData.sender === "AI Friend") {
+      remove(ref(database, getMessagePath(key)));
     }
   }
 });
 
 exportChatBtn?.addEventListener("click", async () => {
   const snapshot = await get(messagesRef);
-  if (snapshot.exists()) {
-    const msgs = snapshot.val();
-    let exportText = "KK Chat Export\n\n";
-    for (const [key, msgData] of Object.entries(msgs)) {
-      const time = new Date(msgData.timestamp).toLocaleString();
-      exportText += `[${time}] ${msgData.sender}: ${msgData.text || '[' + msgData.type + ']'}\n`;
-    }
-    const blob = new Blob([exportText], { type: "text/plain" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `Chat_Export_${Date.now()}.txt`;
-    a.click();
-    URL.revokeObjectURL(url);
+  if (!snapshot.exists()) return alert("No messages to export.");
+  let exportText = `KK Chat Export (#${currentRoom})\n\n`;
+  for (const [, msgData] of Object.entries(snapshot.val())) {
+    const time = new Date(msgData.timestamp || Date.now()).toLocaleString();
+    exportText += `[${time}] ${msgData.sender || "System"}: ${msgData.text || "[" + msgData.type + "]"}\n`;
   }
+  const blob = new Blob([exportText], { type: "text/plain" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `KK_Chat_${currentRoom}_${Date.now()}.txt`;
+  a.click();
+  URL.revokeObjectURL(url);
 });
 
-closeAdminBtn?.addEventListener("click", () => {
-  adminPanel.style.display = "none";
-});
-
-adminPanelBtn?.addEventListener("click", () => {
-  adminPanel.style.display = "flex";
-});
+closeAdminBtn?.addEventListener("click", () => { adminPanel.style.display = "none"; });
+adminPanelBtn?.addEventListener("click", () => { adminPanel.style.display = "flex"; });
